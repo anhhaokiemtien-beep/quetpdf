@@ -96,14 +96,26 @@ async function run(btn,fn){
 
 // Nút lưu / chia sẻ (người dùng bấm, để iOS cho phép)
 function offer(data,name,type){
-  const file=new File([data],name,{type});
-  const a=document.createElement('a');
-  a.className='btn';a.href=URL.createObjectURL(file);a.download=name;a.textContent='Tải '+name;
-  $('out').append(a);
-  if(navigator.canShare&&navigator.canShare({files:[file]})){
-    const s=document.createElement('button');s.className='btn';s.textContent='Chia sẻ / Lưu vào Tệp';
-    s.onclick=()=>navigator.share({files:[file]}).catch(()=>{});
-    $('out').append(s);
+  const ext=name.slice(name.lastIndexOf('.'));
+  const label=document.createElement('label');label.textContent='Tên file ('+ext+')';
+  const input=document.createElement('input');input.type='text';input.value=name.slice(0,-ext.length);
+  label.append(input);$('out').append(label);
+  const makeFile=()=>{
+    let n=input.value.trim().replace(/[\\/:*?"<>|]/g,'-');
+    if(n.toLowerCase().endsWith(ext))n=n.slice(0,-ext.length);
+    return new File([data],(n||name.slice(0,-ext.length))+ext,{type});
+  };
+  const d=document.createElement('button');d.className='btn';d.textContent='Tải xuống';
+  d.onclick=()=>{
+    const f=makeFile(),a=document.createElement('a');
+    a.href=URL.createObjectURL(f);a.download=f.name;document.body.append(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  };
+  $('out').append(d);
+  if(navigator.canShare&&navigator.canShare({files:[makeFile()]})){
+    const b=document.createElement('button');b.className='btn';b.textContent='Chia sẻ / Lưu vào Tệp';
+    b.onclick=()=>navigator.share({files:[makeFile()]}).catch(()=>{});
+    $('out').append(b);
   }
 }
 
