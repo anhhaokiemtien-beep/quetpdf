@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Quét PDF</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<style>
+:root{color-scheme:light;--bg:#eef2f3;--card:#fff;--ink:#14262b;--line:#c5d2d5;--main:#0b6e6e;--on:#fff}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0f1b1e;--card:#182a2e;--ink:#e6eff0;--line:#33494e;--main:#4fc3bd;--on:#06201f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:640px;margin:auto;padding:12px}
+h1{font-size:1.5rem;margin:8px 0}
+nav{display:flex;gap:4px;border-bottom:2px solid var(--main);margin-bottom:12px}
+nav button{flex:1;border-radius:8px 8px 0 0;border:0;background:none}
+nav button[aria-selected=true]{background:var(--main);color:var(--on)}
+button,.btn,select,input[type=text]{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.go{background:var(--main);color:var(--on);width:100%;margin-top:10px;font-weight:600}
+button:disabled{opacity:.5}
+.btn{display:inline-block;margin:0 4px 8px 0}
+input[type=file]{position:absolute;opacity:0;width:1px}
+input[type=text],select,textarea{width:100%;margin:6px 0}
+textarea{height:180px;font:inherit;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:8px}
+li{display:flex;gap:8px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px;margin-bottom:6px}
+ul{list-style:none;padding:0}
+li span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+li img{width:56px;height:72px;object-fit:cover}
+#status{font-weight:600;color:var(--main)}
+#camBox{position:fixed;inset:0;z-index:9;background:#000;color:#fff;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+#camBox[hidden]{display:none}
+#video{flex:1;min-height:0;width:100%;object-fit:contain}
+#camBox div{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:12px}
+#shot{padding:16px 36px;font-weight:700}
+</style>
+</head>
+<body>
+<main>
+<h1>Quét PDF</h1>
+<nav>
+<button data-t="scan" aria-selected="true">Chụp &amp; quét</button>
+<button data-t="merge">Ghép</button>
+<button data-t="split">Tách</button>
+</nav>
+<p id="status" role="status"></p>
+
+<section id="scan">
+<button class="btn" id="burst">Chụp liên tiếp</button>
+<label class="btn">Chụp ảnh<input type="file" id="cam" accept="image/*" capture="environment"></label>
+<label class="btn">Chọn từ thư viện<input type="file" id="gal" accept="image/*" multiple></label>
+<ul id="pages"></ul>
+<label>Kiểu ảnh<select id="filter"><option value="none">Màu gốc</option><option value="grayscale(1) contrast(1.4) brightness(1.1)">Đen trắng, rõ chữ</option></select></label>
+<label><input type="checkbox" id="ocr" checked> Nhận diện chữ (PDF tìm kiếm và sao chép được)</label>
+<button class="go" id="make">Tạo PDF</button>
+<textarea id="text" hidden aria-label="Văn bản nhận diện được"></textarea>
+</section>
+
+<section id="merge" hidden>
+<label class="btn">Thêm file PDF<input type="file" id="pdfs" accept="application/pdf" multiple></label>
+<ul id="files"></ul>
+<button class="go" id="join">Ghép thành 1 file</button>
+</section>
+
+<section id="split" hidden>
+<label class="btn">Chọn 1 file PDF<input type="file" id="one" accept="application/pdf"></label>
+<p id="info">Chưa chọn file.</p>
+<select id="mode" aria-label="Cách tách"><option value="each">Mỗi trang là 1 file</option><option value="n">Mỗi file có số trang bằng nhau</option><option value="range">Tự chọn trang cho từng file</option></select>
+<input type="text" id="arg" aria-label="Số trang" hidden>
+<button class="go" id="cut">Tách file</button>
+</section>
+
+<div id="out"></div>
+</main>
+<div id="camBox" hidden>
+<video id="video" autoplay playsinline muted></video>
+<div><span id="count" role="status"></span><button id="shot">Chụp</button><button id="done">Xong</button></div>
+</div>
+<script>
+const $=id=>document.getElementById(id), say=m=>$('status').textContent=m;
+const {PDFDocument}=PDFLib;
+let pages=[], files=[], src=null, srcName='';
+
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('nav button').forEach(x=>{x.setAttribute('aria-selected',x===b);$(x.dataset.t).hidden=x!==b});
+  say('');$('out').innerHTML='';
+});
+
+async function run(btn,fn){
+  btn.disabled=true;$('out').innerHTML='';
+  try{await fn()}catch(e){say('Lỗi: '+(e.message||e))}
+  btn.disabled=false;
+}
+
+// Nút lưu / chia sẻ (người dùng bấm, để iOS cho phép)
+function offer(data,name,type){
+  const file=new File([data],name,{type});
+  const a=document.createElement('a');
+  a.className='btn';a.href=URL.createObjectURL(file);a.download=name;a.textContent='Tải '+name;
+  $('out').append(a);
+  if(navigator.canShare&&navigator.canShare({files:[file]})){
+    const s=document.createElement('button');s.className='btn';s.textContent='Chia sẻ / Lưu vào Tệp';
+    s.onclick=()=>navigator.share({files:[file]}).catch(()=>{});
+    $('out').append(s);
+  }
+}
+
+function list(ul,arr,label,thumb){
+  ul.innerHTML='';
+  arr.forEach((it,i)=>{
+    const li=document.createElement('li');
+    if(thumb){const im=new Image();im.src=it.url;im.style.transform=`rotate(${it.rot}deg)`;li.append(im)}
+    const s=document.createElement('span');s.textContent=label(it,i);li.append(s);
+    const add=(t,n,f)=>{const b=document.createElement('button');b.textContent=t;b.setAttribute('aria-label',n);b.onclick=()=>{f();list(ul,arr,label,thumb)};li.append(b)};
+    if(thumb)add('⟳','Xoay',()=>it.rot=(it.rot+90)%360);
+    add('↑','Đưa lên',()=>{if(i)[arr[i-1],arr[i]]=[arr[i],arr[i-1]]});
+    add('✕','Xoá',()=>arr.splice(i,1));
+    ul.append(li);
+  });
+}
+const showPages=()=>list($('pages'),pages,(_,i)=>'Trang '+(i+1),true);
+for(const id of ['cam','gal'])$(id).onchange=e=>{
+  for(const f of e.target.files)pages.push({url:URL.createObjectURL(f),rot:0});
+  e.target.value='';showPages();
+};
+
+let stream=null, shots=0;
+function closeCam(){if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('camBox').hidden=true}
+$('burst').onclick=async()=>{
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:2560},height:{ideal:1440}}});
+    $('video').srcObject=stream;shots=0;$('count').textContent='Đã chụp 0';$('camBox').hidden=false;say('');
+  }catch(e){closeCam();say('Không mở được camera. Hãy cho phép quyền camera và mở trang bằng HTTPS, hoặc dùng nút "Chụp ảnh".')}
+};
+$('shot').onclick=()=>{
+  const v=$('video');if(!v.videoWidth)return;
+  const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
+  c.getContext('2d').drawImage(v,0,0);
+  c.toBlob(b=>{pages.push({url:URL.createObjectURL(b),rot:0});showPages();$('count').textContent='Đã chụp '+(++shots)},'image/jpeg',.92);
+};
+$('done').onclick=closeCam;
+
+async function toCanvas(p){
+  const img=new Image();img.src=p.url;await img.decode();
+  const k=Math.min(1,2200/Math.max(img.width,img.height));
+  const w=img.width*k,h=img.height*k,side=p.rot%180!==0;
+  const c=document.createElement('canvas');c.width=side?h:w;c.height=side?w:h;
+  const g=c.getContext('2d');g.filter=$('filter').value; // Safari cũ có thể bỏ qua bộ lọc
+  g.translate(c.width/2,c.height/2);g.rotate(p.rot*Math.PI/180);g.drawImage(img,-w/2,-h/2,w,h);
+  return c;
+}
+
+$('make').onclick=e=>run(e.target,async()=>{
+  if(!pages.length)return say('Hãy chụp hoặc chọn ảnh trước.');
+  const doc=await PDFDocument.create(), ocr=$('ocr').checked;
+  let worker,text='';
+  if(ocr){say('Đang tải bộ nhận diện tiếng Việt (lần đầu hơi lâu)…');worker=await Tesseract.createWorker(['vie','eng'])}
+  try{
+    for(let i=0;i<pages.length;i++){
+      say(`Đang xử lý trang ${i+1}/${pages.length}…`);
+      const c=await toCanvas(pages[i]);
+      if(ocr){
+        const {data}=await worker.recognize(c.toDataURL('image/jpeg',.85),{pdfTitle:'scan'},{text:true,pdf:true});
+        const one=await PDFDocument.load(new Uint8Array(data.pdf));
+        (await doc.copyPages(one,one.getPageIndices())).forEach(p=>doc.addPage(p));
+        text+=data.text+'\n';
+      }else{
+        const img=await doc.embedJpg(c.toDataURL('image/jpeg',.85));
+        const w=595,h=w*c.height/c.width;
+        doc.addPage([w,h]).drawImage(img,{x:0,y:0,width:w,height:h});
+      }
+    }
+  }finally{if(worker)await worker.terminate()}
+  $('text').hidden=!ocr;$('text').value=text;
+  offer(await doc.save(),'quet.pdf','application/pdf');
+  say('Đã tạo PDF.');
+});
+
+$('pdfs').onchange=e=>{files.push(...e.target.files);e.target.value='';list($('files'),files,f=>f.name)};
+$('join').onclick=e=>run(e.target,async()=>{
+  if(files.length<2)return say('Cần ít nhất 2 file PDF.');
+  const doc=await PDFDocument.create();
+  for(const f of files){
+    say('Đang ghép '+f.name);
+    const d=await PDFDocument.load(await f.arrayBuffer());
+    (await doc.copyPages(d,d.getPageIndices())).forEach(p=>doc.addPage(p));
+  }
+  offer(await doc.save(),'ghep.pdf','application/pdf');
+  say(`Đã ghép ${doc.getPageCount()} trang.`);
+});
+
+$('one').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  src=null;$('out').innerHTML='';
+  try{
+    src=await PDFDocument.load(await f.arrayBuffer());
+    srcName=f.name.replace(/\.pdf$/i,'');
+    $('info').textContent=`${f.name}: ${src.getPageCount()} trang`;
+  }catch(err){$('info').textContent='Không mở được file (hỏng hoặc có mật khẩu).'}
+};
+$('mode').onchange=()=>{
+  const m=$('mode').value;$('arg').hidden=m==='each';$('arg').value='';
+  $('arg').placeholder=m==='n'?'Số trang mỗi file, ví dụ: 3':'Dấu ; ngăn các file, ví dụ: 1-3; 4,6; 7-10';
+};
+
+function groups(total){
+  const all=[...Array(total).keys()], m=$('mode').value, v=$('arg').value.trim();
+  if(m==='each')return all.map(i=>[i]);
+  if(m==='n'){
+    const n=+v;if(!Number.isInteger(n)||n<1)throw Error('Nhập số trang là số nguyên từ 1.');
+    return Array.from({length:Math.ceil(total/n)},(_,i)=>all.slice(i*n,(i+1)*n));
+  }
+  const gs=v.split(';').filter(s=>s.trim()).map(g=>g.split(',').flatMap(part=>{
+    const r=part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+    const a=r&&+r[1], b=r&&+(r[2]||r[1]);
+    if(!r||a<1||b<a||b>total)throw Error(`"${part.trim()}" không hợp lệ (file có ${total} trang).`);
+    return all.slice(a-1,b);
+  }));
+  if(!gs.length)throw Error('Hãy nhập các trang cần tách.');
+  return gs;
+}
+
+$('cut').onclick=e=>run(e.target,async()=>{
+  if(!src)return say('Hãy chọn file PDF trước.');
+  const gs=groups(src.getPageCount()), zip=new JSZip();
+  let last;
+  for(let i=0;i<gs.length;i++){
+    say(`Đang tách file ${i+1}/${gs.length}…`);
+    const d=await PDFDocument.create();
+    (await d.copyPages(src,gs[i])).forEach(p=>d.addPage(p));
+    last=await d.save();zip.file(`${srcName}_${i+1}.pdf`,last);
+  }
+  if(gs.length===1)offer(last,srcName+'_1.pdf','application/pdf');
+  else offer(await zip.generateAsync({type:'uint8array'}),srcName+'_tach.zip','application/zip');
+  say(`Đã tách thành ${gs.length} file.`);
+});
+</script>
+</body>
+</html>
